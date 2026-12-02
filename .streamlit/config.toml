@@ -1,4 +1,5 @@
 [theme]
+base = "dark"
 primaryColor = "#1896D8"
 
 [server]
