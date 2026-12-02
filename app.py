@@ -10,6 +10,18 @@ import plotly.express as px
 import streamlit as st
 from google.oauth2.service_account import Credentials
 
+from agendamentos import (
+    AGENDA_SHEET,
+    AGENDA_VIEW,
+    DURATION,
+    REQUIRED_COLUMNS,
+    SCHEDULED_DATE,
+    STATUS_EVENTS,
+    parse_agendamentos_csv,
+    report_datetime,
+    report_minutes,
+    upsert_agendamentos,
+)
 from tiflux import (
     CHAT_DATE_COLUMNS,
     CHAT_NUMERIC_COLUMNS,
@@ -368,7 +380,7 @@ def modality_card(label: str, average_time: str, quantity: int) -> None:
     )
 
 
-def bar_chart_counts(series: pd.Series, top_n: int, y_label: str) -> None:
+def bar_chart_counts(series: pd.Series, top_n: int, y_label: str, *, key: str | None = None) -> None:
     s = series.dropna().astype(str).str.strip()
     counts = s.value_counts().head(top_n)
     if counts.empty:
@@ -379,7 +391,7 @@ def bar_chart_counts(series: pd.Series, top_n: int, y_label: str) -> None:
     fig.update_traces(textposition="outside", cliponaxis=False)
     fig.update_layout(height=360, margin=dict(l=20, r=20, t=20, b=20), xaxis_title="", yaxis_title=y_label)
     fig.update_xaxes(tickangle=-35)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True, key=key)
 
 
 def line_chart_by_day(dates: pd.Series, y_label: str) -> None:
@@ -616,6 +628,8 @@ with st.sidebar:
         st.session_state.view_mode = "GERAL"
     if st.button("TIFLUX", use_container_width=True):
         st.session_state.view_mode = "TIFLUX"
+    if st.button(AGENDA_VIEW, use_container_width=True):
+        st.session_state.view_mode = AGENDA_VIEW
     if st.button("INSTALAÇÕES", use_container_width=True):
         st.session_state.view_mode = "INSTALAÇÕES"
     if st.button("ATENDIMENTOS", use_container_width=True):
@@ -2297,6 +2311,161 @@ def render_tiflux_dashboard() -> None:
         )
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def read_agendamentos(spreadsheet_id: str) -> pd.DataFrame:
+    return read_sheet(spreadsheet_id, AGENDA_SHEET, fallback_to_first=False)
+
+
+def render_agendamentos_import() -> None:
+    feedback = st.session_state.pop("agendamentos_import_feedback", None)
+    if feedback:
+        st.success(feedback)
+
+    with st.expander("Importar relatório NextQS (.csv)"):
+        uploaded = st.file_uploader("Selecionar Relatório Detalhado de Atendimento", type=["csv"])
+        if uploaded is None or not st.button("Importar para a planilha base", type="primary", key="agendamentos_import"):
+            return
+        try:
+            with st.spinner("Validando e importando o relatório..."):
+                headers, rows, repeated = parse_agendamentos_csv(uploaded.getvalue())
+                spreadsheet = _get_gspread_client(SCOPES_READWRITE).open_by_key(SPREADSHEET_ID)
+                counts = upsert_agendamentos(spreadsheet, headers, rows)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        except Exception as exc:
+            st.error(f"Não foi possível importar para a aba {AGENDA_SHEET}: {exc}")
+            return
+
+        read_agendamentos.clear()
+        message = (
+            f"Importação concluída. {counts['inseridos']} inseridos, "
+            f"{counts['atualizados']} atualizados e {counts['inalterados']} inalterados."
+        )
+        if repeated:
+            message += f" {repeated} linha(s) idêntica(s) ignorada(s) no CSV."
+        st.session_state["agendamentos_import_feedback"] = message
+        st.rerun()
+
+
+def render_agendamentos_dashboard() -> None:
+    st.title(AGENDA_VIEW)
+    render_agendamentos_import()
+    try:
+        data = read_agendamentos(SPREADSHEET_ID)
+    except Exception as exc:
+        st.error(f"Não foi possível ler a aba {AGENDA_SHEET}: {exc}")
+        return
+    if data.empty:
+        st.info("Importe um Relatório Detalhado de Atendimento para começar.")
+        return
+
+    missing = sorted(REQUIRED_COLUMNS.difference(data.columns))
+    if data.columns.has_duplicates or missing:
+        st.error(f"Confira os cabeçalhos da aba {AGENDA_SHEET}. Colunas obrigatórias: {', '.join(sorted(REQUIRED_COLUMNS))}.")
+        return
+    source_columns = list(data.columns)
+    try:
+        scheduled = pd.to_datetime(data[SCHEDULED_DATE].map(report_datetime))
+        frame = data.loc[scheduled.notna()].copy()
+        frame["_data_agendada"] = scheduled.loc[frame.index]
+        frame["_duracao_min"] = frame[DURATION].map(report_minutes)
+        frame["_situacao"] = "Agendado"
+        for event, status in reversed(STATUS_EVENTS):
+            frame.loc[frame[event].map(report_datetime).notna(), "_situacao"] = status
+    except ValueError as exc:
+        st.error(f"Confira os valores de data ou duração na aba {AGENDA_SHEET}. {exc}")
+        return
+    if frame.empty:
+        st.info("A base ainda não contém registros com data em Reservado para.")
+        return
+
+    filter_fields = ("_situacao", "Tipo de Instalação", "Agenda", "Agendado com", "Unidade", "UF", "Cidade")
+    with st.sidebar:
+        st.header("Filtros dos agendamentos")
+        st.caption("Período pela data de Reservado para")
+        period, start, end = render_period_filter(frame["_data_agendada"], "agendamentos", include_all=True)
+        selections = {}
+        with st.expander("Filtros avançados"):
+            for field in filter_fields:
+                if field in frame.columns:
+                    options = [value for value in sorted(frame[field].unique()) if value]
+                    selections[field] = st.multiselect(
+                        "Situação" if field == "_situacao" else field,
+                        options,
+                        key=f"agendamentos_filtro_{field}",
+                    )
+
+    filtered = apply_period_filter(frame, "_data_agendada", period, start, end)
+    for field, selection in selections.items():
+        filtered = apply_multiselect(filtered, field, selection)
+    if filtered.empty:
+        st.info("Nenhum agendamento encontrado para os filtros selecionados.")
+        return
+
+    total = len(filtered)
+    finalized = filtered[filtered["_situacao"].eq("Finalizado")]
+    durations = finalized["_duracao_min"].dropna()
+    metrics = [
+        ("Agendamentos", str(total), COR1),
+        ("Finalizados", str(len(finalized)), COR1),
+        ("Taxa de finalização", f"{format_number_pt(100 * len(finalized) / total)}%", COR1),
+        ("Cancelados", str(filtered["_situacao"].eq("Cancelado").sum()), COR2),
+        ("Não compareceram", str(filtered["_situacao"].eq("Não compareceu").sum()), COR2),
+        ("Tempo médio dos finalizados", format_minutes_pt(durations.mean()), COR1),
+    ]
+    for offset in (0, 3):
+        if offset:
+            st.markdown("<div style='height:16px'></div>", unsafe_allow_html=True)
+        for column, (label, value, color) in zip(st.columns(3), metrics[offset:offset + 3]):
+            with column:
+                kpi_card(label, value, color)
+    if not durations.empty:
+        st.caption(f"Duração registrada em {len(durations)} finalizados. Mediana de {format_minutes_pt(durations.median())}.")
+
+    st.subheader("Agendamentos por data reservada")
+    line_chart_by_day(filtered["_data_agendada"], "Agendamentos")
+    breakdowns = [
+        ("Situação dos agendamentos", "_situacao"),
+        ("Agendamentos por tipo de instalação", "Tipo de Instalação"),
+        ("Agendado com", "Agendado com"),
+        ("Agendamentos por UF", "UF"),
+    ]
+    for offset in (0, 2):
+        for column, (title, field) in zip(st.columns(2), breakdowns[offset:offset + 2]):
+            if field in filtered.columns:
+                with column:
+                    st.subheader(title)
+                    bar_chart_counts(
+                        filtered[field].replace("", "Não informado"),
+                        top_n=15,
+                        y_label="Agendamentos",
+                        key=f"agendamentos_grafico_{field}",
+                    )
+
+    st.subheader("Agendamentos filtrados")
+    detail = filtered.sort_values("_data_agendada", ascending=False)
+    status_field = "_situacao"
+    default_fields = [
+        SCHEDULED_DATE, status_field, "Cliente", "Senha", "Tipo de Instalação", "Agendado com", "UF", DURATION,
+    ]
+    fields = st.multiselect(
+        "Colunas da tabela",
+        options=[status_field, *source_columns],
+        default=[field for field in default_fields if field in detail.columns],
+        format_func=lambda field: "Situação" if field == status_field else field,
+        key="agendamentos_colunas",
+    )
+    if fields:
+        display = detail[fields].rename(columns={status_field: "Situação"})
+        st.dataframe(display, use_container_width=True, hide_index=True, height=420)
+        # Evita interpretar textos do relatório como fórmulas ao abrir o CSV no Excel.
+        def csv_text(value: str) -> str:
+            return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
+
+        download_csv(display.map(csv_text).rename(columns=csv_text), filename="agendamentos_nextqs_filtrados.csv")
+
+
 # =============================
 # Render final
 # =============================
@@ -2305,6 +2474,8 @@ if mode == "GERAL":
     render_general_dashboard()
 elif mode == "TIFLUX":
     render_tiflux_dashboard()
+elif mode == AGENDA_VIEW:
+    render_agendamentos_dashboard()
 elif mode == "CADASTRAR":
     render_register_page()
 elif mode in MODULES:
