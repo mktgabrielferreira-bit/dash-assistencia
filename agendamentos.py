@@ -4,17 +4,25 @@ import csv
 import io
 import re
 import unicodedata
-from collections import defaultdict
 from datetime import datetime
-from itertools import groupby
-from threading import Lock
 
-import gspread
-from gspread.utils import rowcol_to_a1
+from schema import InvalidImport
 
 
-AGENDA_SHEET = "agendamentos_nextqs"
-AGENDA_VIEW = "AGENDAMENTOS NEXTQS"
+NEXTQS_COLUMNS = (
+    "Unidade", "Fila", "Senha", "Cliente", "Gerado em", "Gerado por",
+    "Chamado em", "Chamado por", "Chamada Direta", "Rechamadas", "Ponto de Atendimento",
+    "Iniciado em", "Finalizado em", "No show em", "No show por",
+    "Encaminhado de", "Encaminhado para", "Encaminhado por", "Satisfação (CSAT)",
+    "Agenda", "Reservado em", "Reservado para", "Usuário da Reserva", "Reservado por",
+    "Qtd de Grupo de Reserva", "Reserva Confirmada em", "Check-in da Reserva em",
+    "Check-in da Reserva por", "Reserva Cancelada em", "Reserva Cancelada por",
+    "Tempo de Espera (HH:mm)", "Tempo de Atendimento (HH:mm)", "Tipo de Instalação",
+    "Observações Gerais", "Razão Social", "UF", "Cidade", "Plano Contratado",
+    "Vendedor NextQS", "CNPJ", "Código de Venda", "Código de Instalação", "Emissor de Senhas",
+    "Emissor do Cliente", "Quantidade de Emissores", "Player", "Player do Cliente",
+    "Quantidade de Players", "Agendado com", "CDN",
+)
 SCHEDULED_DATE = "Reservado para"
 DURATION = "Tempo de Atendimento (HH:mm)"
 ATTENDANCE_KEY = ("Unidade", "Fila", "Senha", "Gerado em")
@@ -27,9 +35,9 @@ STATUS_EVENTS = (
     ("Check-in da Reserva em", "Check-in registrado"),
     ("Reserva Confirmada em", "Confirmado"),
 )
-DATE_COLUMNS = {"Gerado em", "Reservado em", SCHEDULED_DATE, *(column for column, _ in STATUS_EVENTS)}
-REQUIRED_COLUMNS = set(ATTENDANCE_KEY + RESERVATION_KEY) | {DURATION, *DATE_COLUMNS}
-_IMPORT_LOCK = Lock()
+DATE_COLUMNS = {"Gerado em", "Reservado em", "Chamado em", SCHEDULED_DATE, *(column for column, _ in STATUS_EVENTS)}
+REQUIRED_COLUMNS = set(NEXTQS_COLUMNS)
+DURATION_COLUMNS = {DURATION, "Tempo de Espera (HH:mm)"}
 
 
 def _clean(value: str) -> str:
@@ -108,30 +116,35 @@ def parse_agendamentos_csv(content: bytes) -> tuple[list[str], list[dict[str, st
         if missing:
             raise ValueError("Colunas obrigatórias ausentes: " + ", ".join(missing) + ".")
 
+        if set(headers) - REQUIRED_COLUMNS:
+            raise ValueError("O CSV possui colunas extras que não fazem parte do modelo NextQS.")
+
         records = {}
-        repeated = 0
+        repeated = received = 0
         for values in reader:
             if not any(value.strip() for value in values):
                 continue
             line = reader.line_num
-            if len(values) != len(headers):
-                raise ValueError(f"Linha {line}: quantidade de campos diferente do cabeçalho.")
-            record = dict(zip(headers, map(_clean, values)))
-            for column in sorted(DATE_COLUMNS | {DURATION}):
-                try:
-                    if column == DURATION:
-                        report_minutes(record[column])
-                    else:
-                        report_datetime(record[column])
-                except ValueError as exc:
-                    raise ValueError(f"Linha {line}, coluna {column}: {exc}") from exc
+            received += 1
             try:
+                if len(values) != len(headers):
+                    raise ValueError("quantidade de campos diferente do cabeçalho.")
+                record = dict(zip(headers, map(_clean, values)))
+                for column in sorted(DATE_COLUMNS | DURATION_COLUMNS):
+                    try:
+                        if column in DURATION_COLUMNS:
+                            report_minutes(record[column])
+                        else:
+                            report_datetime(record[column])
+                    except ValueError as exc:
+                        raise ValueError(f"coluna {column}: {exc}") from exc
                 identity = _identity(record)
+                if identity in records and records[identity] != record:
+                    raise ValueError("o arquivo contém versões diferentes do mesmo registro.")
             except ValueError as exc:
-                raise ValueError(f"Linha {line}: {exc}") from exc
+                rejected = received + sum(any(value.strip() for value in row) for row in reader)
+                raise InvalidImport(f"Linha {line}: {exc}", rejected) from exc
             if identity in records:
-                if records[identity] != record:
-                    raise ValueError(f"Linha {line}: o arquivo contém versões diferentes do mesmo registro.")
                 repeated += 1
                 continue
             records[identity] = record
@@ -141,114 +154,3 @@ def parse_agendamentos_csv(content: bytes) -> tuple[list[str], list[dict[str, st
     if not records:
         raise ValueError("O CSV não contém registros para importar.")
     return headers, list(records.values()), repeated
-
-
-def upsert_agendamentos(spreadsheet, incoming_headers: list[str], incoming: list[dict[str, str]]) -> dict[str, int]:
-    # Streamlit pode executar duas importações em sessões diferentes no mesmo processo.
-    with _IMPORT_LOCK:
-        try:
-            sheet = spreadsheet.worksheet(AGENDA_SHEET)
-        except gspread.WorksheetNotFound:
-            sheet = spreadsheet.add_worksheet(
-                title=AGENDA_SHEET,
-                rows=max(1000, len(incoming) + 1),
-                cols=len(incoming_headers),
-            )
-        return _write_agendamentos(sheet, incoming_headers, incoming)
-
-
-def _value_update(row: int, column: int, values: list[list[str]]) -> dict:
-    start = rowcol_to_a1(row, column)
-    end = rowcol_to_a1(row + len(values) - 1, column + len(values[0]) - 1)
-    return {"range": f"{start}:{end}", "values": values}
-
-
-def _write_agendamentos(sheet, incoming_headers: list[str], incoming: list[dict[str, str]]) -> dict[str, int]:
-    existing = sheet.get_all_values()
-    headers = _headers(existing[0] if existing else [])
-    while headers and not headers[-1]:
-        headers.pop()
-    named = [column for column in headers if column]
-    if len(named) != len(set(named)):
-        raise ValueError("A aba agendamentos_nextqs contém cabeçalhos duplicados.")
-
-    by_identity = {}
-    by_booking = defaultdict(list)
-    for number, values in enumerate(existing[1:], start=2):
-        if not any(value.strip() for value in values):
-            continue
-        record = dict(zip(headers, values))
-        try:
-            identity = _identity(record)
-            booking = _key(record, RESERVATION_KEY)
-        except ValueError as exc:
-            raise ValueError(f"Aba {AGENDA_SHEET}, linha {number}: {exc}") from exc
-        if identity in by_identity:
-            raise ValueError(f"A aba {AGENDA_SHEET} já contém um registro duplicado na linha {number}.")
-        by_identity[identity] = (number, record)
-        if booking:
-            by_booking[booking].append(identity)
-
-    added_headers = [column for column in incoming_headers if column not in headers]
-    all_headers = headers + added_headers
-    updates = []
-    if added_headers:
-        updates.append(_value_update(1, len(headers) + 1, [added_headers]))
-
-    # Grava só as colunas do relatório. Colunas manuais, inclusive fórmulas, são preservadas.
-    incoming_set = set(incoming_headers)
-    column_blocks = [
-        list(block)
-        for present, block in groupby(enumerate(all_headers, start=1), key=lambda pair: pair[1] in incoming_set)
-        if present
-    ]
-    incoming_bookings = defaultdict(int)
-    for record in incoming:
-        booking = _key(record, RESERVATION_KEY)
-        if booking:
-            incoming_bookings[booking] += 1
-
-    new_records = []
-    matched_rows = set()
-    counts = {"inseridos": 0, "atualizados": 0, "inalterados": 0}
-    for record in incoming:
-        identity = _identity(record)
-        match = by_identity.get(identity)
-        if match is None:
-            booking = _key(record, RESERVATION_KEY)
-            matches = by_booking.get(booking, [])
-            # Uma reserva pode ganhar uma senha depois. Só reconcilia o vínculo quando é inequívoco.
-            if incoming_bookings[booking] == 1 and len(matches) == 1:
-                previously = matches[0]
-                if identity[0] != previously[0]:
-                    match = by_identity[previously]
-                    if identity[0] == "reserva":
-                        record = {**record, **{field: match[1][field] for field in ATTENDANCE_KEY}}
-
-        if match is None:
-            new_records.append(record)
-            counts["inseridos"] += 1
-            continue
-
-        number, previous = match
-        if number in matched_rows:
-            raise ValueError(f"Dois registros do CSV correspondem à linha {number} da aba {AGENDA_SHEET}.")
-        matched_rows.add(number)
-        if all(_clean(previous.get(column, "")) == record[column] for column in incoming_headers):
-            counts["inalterados"] += 1
-            continue
-        counts["atualizados"] += 1
-        for block in column_blocks:
-            updates.append(_value_update(number, block[0][0], [[record[column] for _, column in block]]))
-
-    first_new_row = max(len(existing) + 1, 2)
-    if new_records:
-        for block in column_blocks:
-            values = [[record[column] for _, column in block] for record in new_records]
-            updates.append(_value_update(first_new_row, block[0][0], values))
-    if updates:
-        last_row = max(len(existing), first_new_row + len(new_records) - 1)
-        if last_row > sheet.row_count or len(all_headers) > sheet.col_count:
-            sheet.resize(rows=max(last_row, sheet.row_count), cols=max(len(all_headers), sheet.col_count))
-        sheet.batch_update(updates, raw=True)
-    return counts

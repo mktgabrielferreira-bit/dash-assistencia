@@ -7,12 +7,10 @@ import math
 import re
 from typing import BinaryIO
 
-import gspread
 import pandas as pd
 
+from schema import InvalidImport
 
-TIFLUX_TICKET_SHEET = "tiflux-ticket"
-TIFLUX_CHAT_SHEET = "tiflux-chat"
 
 TICKET_COLUMNS = [
     "ticket_id",
@@ -109,6 +107,7 @@ class TifluxImportResult:
     tickets: pd.DataFrame
     chats: pd.DataFrame
     warnings: tuple[str, ...]
+    repeated: int = 0
 
 
 def _is_missing(value: object) -> bool:
@@ -154,7 +153,7 @@ def _canonical_identifier(value: object, *, allow_missing: bool, field: str) -> 
     if re.fullmatch(r"\d+", text):
         return str(int(text))
     if re.fullmatch(r"\d+\.0+", text):
-        return str(int(float(text)))
+        return str(int(text.split(".", 1)[0]))
     raise ValueError(f"{field} contém um identificador inválido: {text!r}.")
 
 
@@ -219,7 +218,11 @@ def _validate_dates(
 ) -> None:
     for column in columns:
         source = df[column]
-        parsed = pd.to_datetime(source, errors="coerce")
+        typed = source.map(lambda value: value if isinstance(value, (str, date, datetime)) else pd.NA)
+        iso = typed.astype("string").str.match(r"^\d{4}-\d{2}-\d{2}", na=False)
+        parsed = pd.Series(pd.NaT, index=source.index, dtype="datetime64[ns]")
+        parsed.loc[iso] = pd.to_datetime(typed.loc[iso], format="mixed", errors="coerce")
+        parsed.loc[~iso] = pd.to_datetime(typed.loc[~iso], format="mixed", dayfirst=True, errors="coerce")
         invalid = source.notna() & parsed.isna()
         if invalid.any():
             rows = ", ".join(str(index + 2) for index in df.index[invalid][:8])
@@ -237,7 +240,7 @@ def _validate_numeric(
 ) -> None:
     for column in columns:
         source = df[column]
-        parsed = pd.to_numeric(source, errors="coerce")
+        parsed = tiflux_numbers(source)
         invalid = source.notna() & parsed.isna()
         finite = parsed.dropna().map(math.isfinite)
         if invalid.any() or not finite.all():
@@ -249,6 +252,19 @@ def _validate_numeric(
                 f"A aba {sheet_name} possui números inválidos em {column} (linhas {rows})."
             )
         df[column] = parsed
+
+
+def tiflux_number_text(value):
+    if isinstance(value, str) and "," in value:
+        value = value.strip()
+        if re.fullmatch(r"[+-]?\d{1,3}(?:\.\d{3})+,\d+", value):
+            value = value.replace(".", "")
+        return value.replace(",", ".")
+    return value
+
+
+def tiflux_numbers(source):
+    return pd.to_numeric(source.map(tiflux_number_text), errors="coerce")
 
 
 def _normalize_code(value: object) -> object:
@@ -276,34 +292,18 @@ def _validate_allowed(
         )
 
 
-def _validate_duplicates(
-    df: pd.DataFrame,
-    id_column: str,
-    sheet_name: str,
-    errors: list[str],
-) -> None:
+def _validate_duplicates(df, id_column, sheet_name, errors) -> int:
     duplicate_ids = df.loc[df[id_column].duplicated(keep=False), id_column].dropna().unique()
-    if len(duplicate_ids) == 0:
-        return
-
-    conflicting: list[str] = []
-    repeated: list[str] = []
-    for identifier in duplicate_ids:
-        group = df[df[id_column] == identifier]
-        if len(group.drop_duplicates()) > 1:
-            conflicting.append(str(identifier))
-        else:
-            repeated.append(str(identifier))
+    conflicting = [
+        str(identifier) for identifier in duplicate_ids
+        if len(df.loc[df[id_column].eq(identifier)].drop_duplicates()) > 1
+    ]
     if conflicting:
         errors.append(
             f"A aba {sheet_name} possui IDs duplicados com dados conflitantes em "
             f"{id_column}: {', '.join(conflicting[:12])}."
         )
-    if repeated:
-        errors.append(
-            f"A aba {sheet_name} possui IDs repetidos em {id_column}: "
-            f"{', '.join(repeated[:12])}."
-        )
+    return int(df[id_column].duplicated().sum())
 
 
 def _validate_ranges(tickets: pd.DataFrame, chats: pd.DataFrame, errors: list[str]) -> None:
@@ -346,17 +346,24 @@ def load_and_validate_tiflux_xlsx(source: bytes | BinaryIO) -> TifluxImportResul
             "O arquivo não possui as abas obrigatórias: " + ", ".join(missing_sheets) + "."
         )
 
-    tickets = _normalize_nulls_and_text(
-        pd.read_excel(workbook, sheet_name="Tickets", keep_default_na=False)
-    )
-    chats = _normalize_nulls_and_text(
-        pd.read_excel(workbook, sheet_name="Chats", keep_default_na=False)
-    )
+    def read_table(name):
+        table = pd.read_excel(workbook, sheet_name=name, header=None, keep_default_na=False)
+        if table.empty:
+            return pd.DataFrame()
+        headers = table.iloc[0].astype(str).tolist()
+        frame = table.iloc[1:].reset_index(drop=True)
+        frame.columns = headers
+        return _normalize_nulls_and_text(frame).dropna(how="all").reset_index(drop=True)
+
+    tickets = read_table("Tickets")
+    chats = read_table("Chats")
+    if "" in tickets.columns or "" in chats.columns:
+        raise ValueError("O XLSX possui colunas sem cabeçalho em Tickets ou Chats.")
 
     errors = _validate_headers(tickets, TICKET_COLUMNS, "Tickets")
     errors.extend(_validate_headers(chats, CHAT_COLUMNS, "Chats"))
     if errors:
-        raise ValueError("\n".join(errors))
+        raise InvalidImport("\n".join(errors), len(tickets) + len(chats))
 
     _normalize_identifier_column(tickets, "ticket_id", allow_missing=False, errors=errors)
     _normalize_identifier_column(chats, "chat_id", allow_missing=False, errors=errors)
@@ -378,7 +385,7 @@ def load_and_validate_tiflux_xlsx(source: bytes | BinaryIO) -> TifluxImportResul
 
     stage_source = tickets["prazo_estagio_atual_min"]
     stage_not_applicable = stage_source.astype("string").str.upper().eq("NAO_APLICAVEL")
-    stage_numeric = pd.to_numeric(stage_source.mask(stage_not_applicable), errors="coerce")
+    stage_numeric = tiflux_numbers(stage_source.mask(stage_not_applicable))
     stage_invalid = stage_source.notna() & ~stage_not_applicable & stage_numeric.isna()
     if stage_invalid.any():
         rows = ", ".join(str(index + 2) for index in tickets.index[stage_invalid][:8])
@@ -398,12 +405,17 @@ def load_and_validate_tiflux_xlsx(source: bytes | BinaryIO) -> TifluxImportResul
             errors,
         )
 
-    _validate_duplicates(tickets, "ticket_id", "Tickets", errors)
-    _validate_duplicates(chats, "chat_id", "Chats", errors)
+    repeated = _validate_duplicates(tickets, "ticket_id", "Tickets", errors)
+    repeated += _validate_duplicates(chats, "chat_id", "Chats", errors)
     _validate_ranges(tickets, chats, errors)
 
     if errors:
-        raise ValueError("\n".join(errors))
+        raise InvalidImport("\n".join(errors), len(tickets) + len(chats))
+
+    if tickets.empty and chats.empty:
+        raise ValueError("O XLSX não contém registros para importar.")
+    tickets = tickets.drop_duplicates("ticket_id")
+    chats = chats.drop_duplicates("chat_id")
 
     warnings: list[str] = []
     ticket_ids = set(tickets["ticket_id"].dropna().astype(str))
@@ -415,7 +427,7 @@ def load_and_validate_tiflux_xlsx(source: bytes | BinaryIO) -> TifluxImportResul
             f"Tickets: {', '.join(missing_links[:12])}."
         )
 
-    return TifluxImportResult(tickets=tickets, chats=chats, warnings=tuple(warnings))
+    return TifluxImportResult(tickets=tickets, chats=chats, warnings=tuple(warnings), repeated=repeated)
 
 
 def _serialize_cell(value: object) -> object:
@@ -433,149 +445,3 @@ def _serialize_cell(value: object) -> object:
         if value.is_integer():
             return int(value)
     return value
-
-
-def _column_letter(index: int) -> str:
-    result = ""
-    while index > 0:
-        index, remainder = divmod(index - 1, 26)
-        result = chr(65 + remainder) + result
-    return result
-
-
-def _prepare_sheet_upsert(
-    spreadsheet: object,
-    sheet_name: str,
-    frame: pd.DataFrame,
-    id_column: str,
-) -> tuple[object, list[list[object]], dict[str, int], bool]:
-    created = False
-    try:
-        worksheet = spreadsheet.worksheet(sheet_name)
-    except gspread.WorksheetNotFound:
-        worksheet = spreadsheet.add_worksheet(
-            title=sheet_name,
-            rows=max(1000, len(frame) + 1),
-            cols=max(26, len(frame.columns)),
-        )
-        created = True
-
-    values = worksheet.get_all_values()
-    existing_headers = [str(value).strip() for value in values[0]] if values else []
-    while existing_headers and existing_headers[-1] == "":
-        existing_headers.pop()
-    if len(existing_headers) != len(set(existing_headers)):
-        raise RuntimeError(f"A aba {sheet_name} possui cabeçalhos duplicados.")
-    if existing_headers and id_column not in existing_headers:
-        raise RuntimeError(
-            f"A aba {sheet_name} já possui dados, mas não contém a chave {id_column}."
-        )
-
-    incoming_headers = [str(column).strip() for column in frame.columns]
-    merged_headers = existing_headers + [
-        column for column in incoming_headers if column not in existing_headers
-    ]
-    if not merged_headers:
-        merged_headers = incoming_headers
-
-    records: list[dict[str, object]] = []
-    positions: dict[str, int] = {}
-    for sheet_row, row in enumerate(values[1:], start=2):
-        normalized = row[: len(existing_headers)] + [""] * max(
-            0, len(existing_headers) - len(row)
-        )
-        if not any(str(value).strip() for value in normalized):
-            continue
-        record = dict(zip(existing_headers, normalized))
-        raw_identifier = record.get(id_column, "")
-        try:
-            identifier = _canonical_identifier(
-                raw_identifier,
-                allow_missing=False,
-                field=id_column,
-            )
-        except ValueError as exc:
-            raise RuntimeError(f"Aba {sheet_name}, linha {sheet_row}: {exc}") from exc
-        identifier = str(identifier)
-        if identifier in positions:
-            raise RuntimeError(
-                f"A aba {sheet_name} já contém o {id_column} duplicado: {identifier}."
-            )
-        positions[identifier] = len(records)
-        records.append({header: record.get(header, "") for header in merged_headers})
-
-    inserted = 0
-    updated = 0
-    unchanged = 0
-    for _, row in frame.iterrows():
-        incoming = {header: _serialize_cell(row[header]) for header in incoming_headers}
-        identifier = str(incoming[id_column])
-        if identifier in positions:
-            position = positions[identifier]
-            current = records[position]
-            changed = any(str(current.get(header, "")) != str(incoming[header]) for header in incoming_headers)
-            if changed:
-                current.update(incoming)
-                updated += 1
-            else:
-                unchanged += 1
-        else:
-            record = {header: "" for header in merged_headers}
-            record.update(incoming)
-            positions[identifier] = len(records)
-            records.append(record)
-            inserted += 1
-
-    matrix: list[list[object]] = [merged_headers]
-    matrix.extend([[record.get(header, "") for header in merged_headers] for record in records])
-    headers_changed = merged_headers != existing_headers
-    should_write = created or headers_changed or inserted > 0 or updated > 0
-    counts = {"inseridos": inserted, "atualizados": updated, "inalterados": unchanged}
-    return worksheet, matrix, counts, should_write
-
-
-def upsert_tiflux_frames(
-    gspread_client: object,
-    spreadsheet_id: str,
-    tickets: pd.DataFrame,
-    chats: pd.DataFrame,
-) -> dict[str, dict[str, int]]:
-    spreadsheet = gspread_client.open_by_key(spreadsheet_id)
-    prepared = [
-        (TIFLUX_TICKET_SHEET, tickets, "ticket_id"),
-        (TIFLUX_CHAT_SHEET, chats, "chat_id"),
-    ]
-
-    updates = []
-    result: dict[str, dict[str, int]] = {}
-    for sheet_name, frame, id_column in prepared:
-        worksheet, matrix, counts, should_write = _prepare_sheet_upsert(
-            spreadsheet,
-            sheet_name,
-            frame,
-            id_column,
-        )
-        result[sheet_name] = counts
-        if not should_write:
-            continue
-        row_count = len(matrix)
-        column_count = len(matrix[0])
-        if worksheet.row_count < row_count or worksheet.col_count < column_count:
-            worksheet.resize(
-                rows=max(worksheet.row_count, row_count),
-                cols=max(worksheet.col_count, column_count),
-            )
-        end_cell = f"{_column_letter(column_count)}{row_count}"
-        updates.append(
-            {
-                "range": f"'{sheet_name}'!A1:{end_cell}",
-                "majorDimension": "ROWS",
-                "values": matrix,
-            }
-        )
-
-    if updates:
-        spreadsheet.values_batch_update(
-            {"valueInputOption": "RAW", "data": updates}
-        )
-    return result

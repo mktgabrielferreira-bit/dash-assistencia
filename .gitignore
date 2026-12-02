@@ -1,6 +1,10 @@
 # Secrets (NUNCA subir)
 .streamlit/secrets.toml
 
+# Bases, exportações e cópias com dados de clientes
+arquivos/
+outputs/
+
 # Ambientes virtuais
 venv/
 .venv/
