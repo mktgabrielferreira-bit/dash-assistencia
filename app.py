@@ -31,7 +31,10 @@ def require_password(secrets):
         expected = secrets.get("app_password") or secrets.get("SENHA_DASH")
     except StreamlitSecretNotFoundError:
         expected = None
-    if not expected or st.session_state.get("authenticated"):
+    if not expected:
+        st.error("Configure a senha de acesso nos secrets para abrir o painel.")
+        st.stop()
+    if st.session_state.get("authenticated"):
         return
     st.title("Acesso restrito")
     _, middle, _ = st.columns([1, 2, 1])

@@ -6,10 +6,10 @@ Aplicação Streamlit com quatro seções. **Resumo** acompanha o volume da oper
 
 1. Importe `planilha_principal_migrada.xlsx` como uma nova planilha do Google Sheets. Mantenha a base anterior e o backup até conferir a nova.
 2. Compartilhe a nova planilha como editora com a conta de serviço já configurada em `google_service_account`.
-3. Configure `spreadsheet_id` com o ID da nova planilha no Streamlit. Os nomes `app_password` e `SENHA_DASH` continuam disponíveis para a senha de acesso.
+3. Configure `spreadsheet_id` com o ID da nova planilha e `app_password` com a senha de acesso nos secrets do Streamlit. O nome legado `SENHA_DASH` também é aceito. Sem senha configurada, o painel permanece bloqueado.
 4. Publique o código junto da troca de base. Confira **Resumo**, **Suporte** e **Agendamentos** antes de iniciar as importações.
 
-Para abrir a planilha migrada em uma prévia local de leitura, defina `ASSISTENCIA_XLSX` com o caminho absoluto e execute `streamlit run app.py`. Para importar, execute o projeto com o Google Sheets configurado. Instale as versões de `requirements.txt` no ambiente do projeto.
+Para abrir a planilha migrada em uma prévia local de leitura, configure a senha em `.streamlit/secrets.toml`, defina `ASSISTENCIA_XLSX` com o caminho absoluto e execute `streamlit run app.py`. Para importar, execute o projeto com o Google Sheets configurado. Instale as versões de `requirements.txt` no ambiente do projeto.
 
 ## Abas e colunas migradas
 
