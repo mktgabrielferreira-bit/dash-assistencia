@@ -118,7 +118,8 @@ class VolumeTests(unittest.TestCase):
         counts, frequency = volume_over_time(operations, tickets, chats, bounds)
         self.assertEqual(frequency, "D")
         self.assertEqual(list(counts.index), list(pd.date_range(*bounds)))
-        self.assertEqual(counts["Suporte"].tolist(), [0, 2, 0, 1, 0])
+        self.assertEqual(counts["Chats"].tolist(), [0, 1, 0, 0, 0])
+        self.assertEqual(counts["Tickets"].tolist(), [0, 1, 0, 1, 0])
         self.assertEqual(counts["Operações"].tolist(), [0, 0, 0, 1, 0])
 
     def test_no_activity_and_no_bounds_produces_no_timeline(self):

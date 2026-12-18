@@ -10,7 +10,10 @@ O painel abre no mês corrente quando há registros. Se a última atividade ocor
 
 - **Volume** soma chamados, chats, agendamentos, instalações e atendimentos técnicos. Um mesmo caso pode ter mais de um registro. Os filtros usam a abertura do chamado, o início do chat, a data reservada ou a data do serviço. Os resultados refletem o último status importado desses registros.
 - **Nota média** considera cada avaliação de 1 a 5 dos chamados e chats com o mesmo peso. A base indica quantas avaliações entraram na média.
-- **Tempos médios** usam minutos corridos da abertura até o primeiro atendimento ou o fechamento, minutos úteis nos chats assumidos e durações das operações concluídas. Tempos ausentes ou negativos ficam fora da média.
+- **Suporte** soma chats e tickets. A primeira resposta usa a primeira mensagem do chat ou o primeiro atendimento do ticket. A resolução mede o tempo corrido entre a abertura e a finalização dos registros fechados. A média geral usa a quantidade de tempos válidos de cada canal. Tempos ausentes ou negativos ficam fora da média.
+- **Instalações** e **Visitas e atendimentos técnicos** mostram o volume total, a quantidade concluída e a duração média dos concluídos em cada modalidade. Os atendimentos técnicos também aparecem por tipo. Reservas têm contagem própria nos comparativos.
+- **Clientes** mostra os cinco maiores volumes de suporte e os cinco maiores volumes de tickets abertos no intervalo, inclusive os já fechados. Os rankings agrupam nomes ignorando caixa e espaços excedentes, e excluem os registros sem identificação.
+- **Tipos de suporte** mostra os cinco assuntos mais frequentes dos chats e as cinco naturezas mais frequentes dos tickets. Ative **Mostrar todos os tipos de suporte** para abrir a lista completa. Os casos sem classificação aparecem separadamente.
 - **Solução no prazo** considera os chamados com resultado de SLA definido. **Com solução vencida** conta chamados em aberto cujo prazo passou na data de referência da importação.
 
 ## Organização do projeto
