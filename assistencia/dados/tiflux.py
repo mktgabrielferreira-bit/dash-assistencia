@@ -9,7 +9,7 @@ from typing import BinaryIO
 
 import pandas as pd
 
-from schema import InvalidImport
+from assistencia.dados.schema import InvalidImport
 
 
 TICKET_COLUMNS = [

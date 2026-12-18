@@ -6,13 +6,13 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from analises import (
+from assistencia.analises import (
     ACTIVE_BOOKING, COMPLETED, INTERRUPTED, booking_events, booking_times, calendar_periods,
     chat_links, clean_text, elapsed, find_records, metric_row, operation_outcomes, operation_start,
     recorded_values, share, sla_by_group, sla_results, sla_timeline, ticket_deadlines,
 )
-from componentes import COLORS, LABELS, cards, detail_table, multiselects, number, show_period, status_chart, trend
-from relatorios import OPERATION_TYPES, between, filter_values
+from assistencia.painel.componentes import COLORS, LABELS, cards, detail_table, multiselects, number, show_period, status_chart, trend
+from assistencia.relatorios import OPERATION_TYPES, between, filter_values
 
 
 def _decimal(value, precision=1):

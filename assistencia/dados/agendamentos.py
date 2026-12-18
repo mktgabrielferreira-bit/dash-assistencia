@@ -6,7 +6,7 @@ import re
 import unicodedata
 from datetime import datetime
 
-from schema import InvalidImport
+from assistencia.dados.schema import InvalidImport
 
 
 NEXTQS_COLUMNS = (

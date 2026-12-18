@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from analises import (
+from assistencia.analises import (
     booking_events, booking_times, chat_links, find_records, operation_outcomes, operation_start,
     recorded_values, sla_results, ticket_deadlines,
 )

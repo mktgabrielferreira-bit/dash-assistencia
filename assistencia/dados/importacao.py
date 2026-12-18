@@ -14,12 +14,12 @@ from zoneinfo import ZoneInfo
 
 import gspread
 
-from agendamentos import ATTENDANCE_KEY, NEXTQS_COLUMNS, RESERVATION_KEY, _identity, _key, parse_agendamentos_csv
-from schema import (
+from assistencia.dados.agendamentos import ATTENDANCE_KEY, NEXTQS_COLUMNS, RESERVATION_KEY, _identity, _key, parse_agendamentos_csv
+from assistencia.dados.schema import (
     IMPORT_COLUMNS, IMPORTS_SHEET, NEXTQS_SOURCE, OPERATION_META, OPERATIONS_SHEET,
     SUPPORT_META, SUPPORT_SHEET, TIFLUX_SOURCE, internal_name,
 )
-from tiflux import (
+from assistencia.dados.tiflux import (
     CHAT_COLUMNS, CHAT_NUMERIC_COLUMNS, TICKET_COLUMNS, TICKET_NUMERIC_COLUMNS,
     _canonical_identifier, _serialize_cell, load_and_validate_tiflux_xlsx, tiflux_number_text,
 )

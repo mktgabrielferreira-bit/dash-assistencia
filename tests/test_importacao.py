@@ -5,13 +5,13 @@ import unittest
 
 from openpyxl import Workbook
 
-from agendamentos import NEXTQS_COLUMNS
-from importacao import import_file
-from schema import (
+from assistencia.dados.agendamentos import NEXTQS_COLUMNS
+from assistencia.dados.importacao import import_file
+from assistencia.dados.schema import (
     IMPORT_COLUMNS, IMPORTS_SHEET, NEXTQS_SOURCE, OPERATION_META, OPERATIONS_SHEET,
     SUPPORT_META, SUPPORT_SHEET, TIFLUX_SOURCE, internal_name,
 )
-from tiflux import CHAT_COLUMNS, TICKET_COLUMNS
+from assistencia.dados.tiflux import CHAT_COLUMNS, TICKET_COLUMNS
 
 
 class Sheet:

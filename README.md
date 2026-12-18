@@ -1,6 +1,25 @@
 # Dashboard de Assistência
 
-Aplicação Streamlit com quatro seções. **Resumo** acompanha o volume da operação, os status e a evolução mensal. **Suporte** analisa chamados e chats do Tiflux, com filtros de SLA, cliente e responsável. **Agendamentos** reúne o calendário, as instalações e os atendimentos técnicos. **Cadastrar** recebe os dois tipos de arquivo.
+Aplicação Streamlit com quatro seções. **Resumo** reúne os indicadores para as reuniões da diretoria. **Suporte** analisa chamados e chats do Tiflux, com filtros de SLA, cliente e responsável. **Agendamentos** reúne o calendário, as instalações e os atendimentos técnicos. **Cadastrar** recebe os dois tipos de arquivo.
+
+## Reuniões mensais e quinzenais
+
+Use **Mês anterior** ou **Quinzena anterior** para comparar dois períodos encerrados. As quinzenas vão do dia 1 ao 15 e do dia 16 ao último dia do mês. **Este mês** e **Esta quinzena** comparam os dias transcorridos até hoje com o início do período anterior, respeitando a duração de cada período. **Últimos 15 dias** e **Últimos 30 dias** são intervalos móveis. As datas seguem o horário de São Paulo.
+
+O painel abre no mês corrente quando há registros. Se a última atividade ocorreu no mês anterior, abre nesse mês. Para históricos mais antigos, abre em **Todo o período**.
+
+- **Volume** soma chamados, chats, agendamentos, instalações e atendimentos técnicos. Um mesmo caso pode ter mais de um registro. Os filtros usam a abertura do chamado, o início do chat, a data reservada ou a data do serviço. Os resultados refletem o último status importado desses registros.
+- **Nota média** considera cada avaliação de 1 a 5 dos chamados e chats com o mesmo peso. A base indica quantas avaliações entraram na média.
+- **Tempos médios** usam minutos corridos da abertura até o primeiro atendimento ou o fechamento, minutos úteis nos chats assumidos e durações das operações concluídas. Tempos ausentes ou negativos ficam fora da média.
+- **Solução no prazo** considera os chamados com resultado de SLA definido. **Com solução vencida** conta chamados em aberto cujo prazo passou na data de referência da importação.
+
+## Organização do projeto
+
+- `app.py` inicia o Streamlit, autentica o acesso e controla a navegação.
+- `assistencia/painel/` reúne as telas, os componentes e os estilos do Resumo.
+- `assistencia/dados/` contém o esquema das planilhas, os validadores e a importação.
+- `assistencia/` também reúne normalização, filtros de período, análises e indicadores.
+- `assets/`, `scripts/` e `tests/` guardam, respectivamente, a identidade visual, as ferramentas de migração e os testes.
 
 ## Ativação da nova base
 
@@ -23,7 +42,7 @@ Para abrir a planilha migrada em uma prévia local de leitura, configure a senha
 
 - `agendamentos` reúne as colunas das três fontes operacionais, com `registro_id`, `tipo_registro`, `empresa`, `origem_registro` e `linha_origem`. O histórico operacional recebeu a empresa NextQS, em linha com o escopo do painel anterior.
 - Nomes internos usam minúsculas, sem acentos, com palavras separadas por sublinhado. Por exemplo, `Reservado para` vira `reservado_para`, `Tempo de Atendimento (HH:mm)` vira `tempo_de_atendimento_hh_mm` e `Duração` vira `duracao`. Colunas equivalentes como `Motivo reagendamento` e `Motivo Reagendamento` compartilham a coluna `motivo_reagendamento`, preservando o valor de cada linha.
-- `suporte` preserva os nomes já padronizados dos campos Tiflux e identifica cada linha por tipo e procedência. Os sete destinos de hiperlinks das fontes ficam nas colunas `link_cdn` e `link_descricao_resumida`, além dos textos originais. A normalização e o mapeamento completo por cabeçalho estão reproduzíveis em `schema.py` e `scripts/migrar_base.py`.
+- `suporte` preserva os nomes já padronizados dos campos Tiflux e identifica cada linha por tipo e procedência. Os sete destinos de hiperlinks das fontes ficam nas colunas `link_cdn` e `link_descricao_resumida`, além dos textos originais. A normalização e o mapeamento completo por cabeçalho estão reproduzíveis em `assistencia/dados/schema.py` e `scripts/migrar_base.py`.
 - `importacoes` é nova. Guarda `importado_em`, `fonte`, `arquivo`, `inseridos`, `atualizados`, `ignorados` e `rejeitados`.
 - As 1.980 fórmulas de duração foram adaptadas para as novas posições de início e término e tiveram os resultados comparados com os da origem. Linhas sem data e campos legados permanecem na planilha. Indicadores operacionais usam apenas registros com data. Os formatos e controles de preenchimento manual das abas antigas ficam no backup, cujo SHA-256 é `927d982780cd01e7a6681f265f2748fe07c846981fb5e4fbf2e71600e0b6c1b0`.
 
@@ -31,10 +50,10 @@ Para abrir a planilha migrada em uma prévia local de leitura, configure a senha
 
 **Dados NextQS.** O modelo oficial é `arquivos/modelo_agendamentos.csv`. Tem 50 cabeçalhos exatos, CSV UTF-8 separado por vírgula, datas no formato `DD/MM/AAAA HH:mm`, durações `HH:mm` e hífen como ausência de valor. O parser também aceita variações de separador e codificação já atendidas pelo projeto. A ordem das colunas pode variar. Identificadores, CNPJ e campos de texto são gravados como texto. A chave principal combina unidade, fila, senha e data de geração. Uma reserva anterior é vinculada ao atendimento por unidade, agenda e datas de reserva quando há uma única correspondência. Registros sem reserva continuam armazenados e ficam fora da contagem de agendamentos.
 
-**Dados Tiflux.** O contrato anterior é o XLSX com abas `Tickets` e `Chats`. Os campos exigidos e as regras de SLA, datas, IDs e avaliações estão em `tiflux.py`. A chave é `ticket_id` para chamados e `chat_id` para chats. Durações aceitam valores numéricos ou texto com vírgula decimal. Uma versão de Tiflux mais antiga é ignorada quando as duas referências são conhecidas. O projeto contém a base histórica Tiflux, porém não contém um arquivo de exportação original separado. A validação usou arquivos de teste e um XLSX reconstruído em memória a partir dos 768 registros históricos. Há 19 IDs de chamados referenciados por chats e ausentes na base histórica. Esses chats foram preservados.
+**Dados Tiflux.** O contrato anterior é o XLSX com abas `Tickets` e `Chats`. Os campos exigidos e as regras de SLA, datas, IDs e avaliações estão em `assistencia/dados/tiflux.py`. A chave é `ticket_id` para chamados e `chat_id` para chats. Durações aceitam valores numéricos ou texto com vírgula decimal. Uma versão de Tiflux mais antiga é ignorada quando as duas referências são conhecidas. A validação da migração usou arquivos de teste e um XLSX reconstruído em memória a partir dos 768 registros históricos. Há 19 IDs de chamados referenciados por chats e ausentes na base histórica. Esses chats foram preservados.
 
 Linhas idênticas são ignoradas e duplicatas conflitantes detêm a importação. A atualização preserva valores quando o arquivo omite o campo ou o deixa vazio. Cada gravação aplica os dados e o log no mesmo lote. A trava de escrita coordena sessões no mesmo processo Streamlit. Evite editar a planilha paralelamente a uma importação. Arquivos inválidos são recusados por inteiro.
 
 ## Validação local
 
-`python -m unittest discover -s tests -v` verifica inserções, atualizações, reimportação, duplicidades, preservação de campos, entradas inválidas e falha do lote. Para comparar a migração, execute `python scripts/migrar_base.py CAMINHO_DO_BACKUP --verify CAMINHO_DA_MIGRADA`.
+`python -m unittest discover -s tests -v` verifica períodos, indicadores, inserções, atualizações, reimportação, duplicidades, preservação de campos, entradas inválidas e falha do lote. Para comparar a migração, execute `python scripts/migrar_base.py CAMINHO_DO_BACKUP --verify CAMINHO_DA_MIGRADA`.

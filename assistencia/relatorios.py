@@ -5,9 +5,9 @@ import re
 
 import pandas as pd
 
-from agendamentos import DURATION, SCHEDULED_DATE, STATUS_EVENTS
-from schema import internal_name
-from tiflux import CHAT_DATE_COLUMNS, CHAT_NUMERIC_COLUMNS, TICKET_DATE_COLUMNS, TICKET_NUMERIC_COLUMNS, tiflux_numbers
+from assistencia.dados.agendamentos import DURATION, SCHEDULED_DATE, STATUS_EVENTS
+from assistencia.dados.schema import internal_name
+from assistencia.dados.tiflux import CHAT_DATE_COLUMNS, CHAT_NUMERIC_COLUMNS, TICKET_DATE_COLUMNS, TICKET_NUMERIC_COLUMNS, tiflux_numbers
 
 
 OPERATION_TYPES = {
@@ -38,7 +38,7 @@ def prepare_support(frame):
         for column in numeric_columns:
             result[column] = tiflux_numbers(result[column])
         for column in ("status", "sla_atendimento", "sla_solucao"):
-            result[column] = result[column].astype("string").str.strip().str.upper()
+            result[column] = result[column].astype("string").str.strip().str.upper().replace("NÃO", "NAO")
         result["data_operacional"] = result[main_date]
         results.append(result)
     return tuple(results)
@@ -83,7 +83,8 @@ def between(frame, bounds):
     if bounds is None:
         return frame
     start, end = bounds
-    return frame.loc[frame["data_operacional"].dt.date.between(start, end)]
+    dates_in_frame = frame["data_operacional"]
+    return frame.loc[dates_in_frame.ge(pd.Timestamp(start)) & dates_in_frame.lt(pd.Timestamp(end) + timedelta(days=1))]
 
 
 def filter_values(frame, filters):

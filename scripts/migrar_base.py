@@ -13,7 +13,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import to_excel
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from schema import (  # noqa: E402
+from assistencia.dados.schema import (  # noqa: E402
     IMPORT_COLUMNS, IMPORTS_SHEET, NEXTQS_SOURCE, OPERATIONS_SHEET, OPERATION_META,
     SUPPORT_META, SUPPORT_SHEET, internal_name,
 )

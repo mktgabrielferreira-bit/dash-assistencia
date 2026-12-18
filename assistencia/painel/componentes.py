@@ -7,7 +7,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from relatorios import filter_options
+from assistencia.relatorios import filter_options
 
 
 LIGHT_BLUE = "#1896D8"

@@ -1,7 +1,7 @@
 """Painel Streamlit de assistência, alimentado por importações."""
 
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from hmac import compare_digest
 import logging
 import os
@@ -15,11 +15,15 @@ import pandas as pd
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from componentes import cards, number, show_period, status_chart, trend
-from importacao import import_file
-from painel_detalhes import render_operations, render_support
-from relatorios import OPERATION_TYPES, between, prepare_operations, prepare_support
-from schema import IMPORT_COLUMNS, IMPORTS_SHEET, NEXTQS_SOURCE, OPERATIONS_SHEET, SUPPORT_SHEET, TIFLUX_SOURCE
+from assistencia.dados.importacao import import_file
+from assistencia.dados.schema import (
+    IMPORT_COLUMNS, IMPORTS_SHEET, NEXTQS_SOURCE, OPERATIONS_SHEET, SUPPORT_SHEET, TIFLUX_SOURCE,
+)
+from assistencia.painel.componentes import number
+from assistencia.painel.detalhes import render_operations, render_support
+from assistencia.painel.resumo import render_summary
+from assistencia.periodos import PRESETS, period_bounds
+from assistencia.relatorios import prepare_operations, prepare_support
 
 
 LOGO_PATH = Path(__file__).resolve().parent / "assets" / "nextqs_logo.png"
@@ -83,72 +87,26 @@ def to_frame(values, name):
     return pd.DataFrame(data, columns=headers)
 
 
-
-
 def filters_period(today, frames):
     with st.sidebar:
         st.subheader("Filtros")
-        options = ("Este ano", "Este mês", "Últimos 30 dias", "Todo o período", "Personalizado")
-        preset = st.selectbox("Período", options, key="global_period")
-        match preset:
-            case "Este ano":
-                end_previous = (pd.Timestamp(today) - pd.DateOffset(years=1)).date()
-                return (date(today.year, 1, 1), today), (date(today.year - 1, 1, 1), end_previous)
-            case "Este mês":
-                start = today.replace(day=1)
-                end_previous_month = start - timedelta(days=1)
-                prior_start = end_previous_month.replace(day=1)
-                prior_end = min(end_previous_month, prior_start + (today - start))
-                return (start, today), (prior_start, prior_end)
-            case "Últimos 30 dias":
-                start = today - timedelta(days=29)
-                return (start, today), (start - timedelta(days=30), start - timedelta(days=1))
-            case "Personalizado":
-                all_dates = pd.concat([frame["data_operacional"] for frame in frames]).dropna()
-                start = all_dates.min().date() if not all_dates.empty else today
-                end = all_dates.max().date() if not all_dates.empty else today
-                selection = st.date_input("Intervalo", value=(start, end), format="DD/MM/YYYY", key="global_range")
-                if len(selection) != 2:
-                    st.info("Selecione as duas datas para aplicar o período.")
-                    st.stop()
-                start, end = selection
-                return (start, end), (start - (end - start) - timedelta(days=1), start - timedelta(days=1))
-    return None, None
-
-
-
-
-def render_summary(operations, tickets, bounds, previous_bounds):
-    st.title("Resumo")
-    show_period(bounds)
-    current = between(operations, bounds)
-    current_tickets = between(tickets, bounds)
-    previous = between(operations, previous_bounds) if previous_bounds else None
-    previous_tickets = between(tickets, previous_bounds) if previous_bounds else None
-    if previous_bounds and (not previous.empty or not previous_tickets.empty):
-        st.caption(f"Comparação com {previous_bounds[0]:%d/%m/%Y} a {previous_bounds[1]:%d/%m/%Y}.")
-    previous_counts = previous["tipo"].value_counts().to_dict() if previous is not None else {}
-    items = [("Chamados de suporte", len(current_tickets), len(previous_tickets) if previous_tickets is not None and not previous_tickets.empty else None)]
-    for label in OPERATION_TYPES.values():
-        items.append((label, int(current["tipo"].eq(label).sum()), previous_counts.get(label)))
-    cards([(label, number(count), f"{count - prior:+,}".replace(",", ".") + " ante o período anterior" if prior is not None else "")
-           for label, count, prior in items])
-    combined = pd.concat([
-        current[["data_operacional", "tipo", "situacao"]],
-        current_tickets[["data_operacional", "status"]].rename(columns={"status": "situacao"}).assign(tipo="Chamados de suporte"),
-    ], ignore_index=True)
-    if combined.empty:
-        st.info("Nenhum registro no período selecionado.")
-        return
-    left, right = st.columns(2)
-    with left:
-        st.subheader("Evolução mensal")
-        trend(combined)
-    with right:
-        st.subheader("Distribuição por status")
-        status_chart(combined)
-
-
+        if "global_period" not in st.session_state:
+            dates = pd.concat([frame["data_operacional"] for frame in frames]).dt.normalize()
+            latest = dates.loc[dates.le(pd.Timestamp(today))].max()
+            if pd.notna(latest) and latest.date() < today.replace(day=1):
+                last_month, _ = period_bounds("Mês anterior", today)
+                st.session_state.global_period = "Mês anterior" if latest.date() >= last_month[0] else "Todo o período"
+        preset = st.selectbox("Período", PRESETS, key="global_period")
+        selection = None
+        if preset == "Personalizado":
+            all_dates = pd.concat([frame["data_operacional"] for frame in frames]).dropna()
+            start = all_dates.min().date() if not all_dates.empty else today
+            end = all_dates.max().date() if not all_dates.empty else today
+            selection = st.date_input("Intervalo", value=(start, end), format="DD/MM/YYYY", key="global_range")
+            if len(selection) != 2:
+                st.info("Selecione as duas datas para aplicar o período.")
+                st.stop()
+        return period_bounds(preset, today, selection)
 
 
 def render_imports(logs, spreadsheet_id, local_mode):
@@ -248,7 +206,7 @@ def main():
     frames = [frame for frame in (operations, *(support or ())) if frame is not None]
     bounds, previous = filters_period(today, frames)
     if section == "RESUMO":
-        render_summary(operations, support[0], bounds, previous)
+        render_summary(operations, *support, bounds, previous)
     elif section == "SUPORTE":
         render_support(*support, bounds)
     else:

@@ -5,8 +5,8 @@ import re
 
 import pandas as pd
 
-from relatorios import _minutes, dates, sla
-from tiflux import tiflux_numbers
+from assistencia.relatorios import _minutes, dates, sla
+from assistencia.dados.tiflux import tiflux_numbers
 
 
 MISSING = {"", "-", "--", "—", "NA", "N/A", "NAN", "NULL", "NONE", "NAT", "<NA>"}
